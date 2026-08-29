@@ -7,7 +7,8 @@
 | Что | Путь |
 |-----|------|
 | Скрипты | `C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown` |
-| MicroSIP.ini | `C:\Users\Administrator\AppData\Roaming\MicroSIP\MicroSIP.ini` |
+| MicroSIP.ini (portable) | `C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.ini` |
+| MicroSIP.ini (installed) | `C:\Users\Administrator\AppData\Roaming\MicroSIP\MicroSIP.ini` |
 | MicroSIP.exe | `C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.exe` |
 
 ## Установка на Windows

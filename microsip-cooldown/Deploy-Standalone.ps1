@@ -1,10 +1,14 @@
-# Standalone installer — paste and run in PowerShell as Administrator on Windows.
-# Creates all files and updates MicroSIP.ini in one step.
+# Standalone installer — run in PowerShell as Administrator on Windows.
+# Patches ALL MicroSIP.ini locations (portable + installed).
 
 $ErrorActionPreference = 'Stop'
 
 $targetDir = 'C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown'
-$iniPath   = 'C:\Users\Administrator\AppData\Roaming\MicroSIP\MicroSIP.ini'
+$msipExe   = 'C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.exe'
+$iniPaths  = @(
+    'C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.ini',   # portable (main)
+    'C:\Users\Administrator\AppData\Roaming\MicroSIP\MicroSIP.ini'  # installed
+)
 
 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 
@@ -94,15 +98,14 @@ finally {
 }
 '@ | Set-Content -Path (Join-Path $targetDir 'show-cooldown.ps1') -Encoding UTF8
 
-if (-not (Test-Path $iniPath)) { throw "MicroSIP.ini not found: $iniPath" }
-
-$backup = "$iniPath.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-Copy-Item $iniPath $backup -Force
+@'
+@echo off
+echo %date% %time% - TEST OK >> "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\log.txt"
+start "" powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\show-cooldown.ps1"
+'@ | Set-Content -Path (Join-Path $targetDir 'TEST.cmd') -Encoding ASCII
 
 $endCmd = Join-Path $targetDir 'on-call-end.cmd'
 $outCmd = Join-Path $targetDir 'on-outgoing-call.cmd'
-
-$content = Get-Content $iniPath -Raw -Encoding UTF8
 
 function Set-IniValue([string]$text, [string]$key, [string]$value) {
     $pattern = "(?m)^$key=.*$"
@@ -111,11 +114,36 @@ function Set-IniValue([string]$text, [string]$key, [string]$value) {
     return $text.TrimEnd() + "`r`n$line`r`n"
 }
 
-$content = Set-IniValue $content 'cmdCallEnd' $endCmd
-$content = Set-IniValue $content 'cmdOutgoingCall' $outCmd
-[System.IO.File]::WriteAllText($iniPath, $content, [System.Text.UTF8Encoding]::new($false))
+$patched = 0
+foreach ($iniPath in $iniPaths) {
+    if (-not (Test-Path $iniPath)) {
+        Write-Host "SKIP (not found): $iniPath" -ForegroundColor DarkYellow
+        continue
+    }
+    $backup = "$iniPath.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    Copy-Item $iniPath $backup -Force
+    $content = Get-Content $iniPath -Raw -Encoding UTF8
+    $content = Set-IniValue $content 'cmdCallEnd' $endCmd
+    $content = Set-IniValue $content 'cmdOutgoingCall' $outCmd
+    [System.IO.File]::WriteAllText($iniPath, $content, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "PATCHED: $iniPath" -ForegroundColor Green
+    Write-Host "  backup: $backup"
+    $patched++
+}
 
-Write-Host 'OK. Files created and MicroSIP.ini updated.' -ForegroundColor Green
-Write-Host "Backup: $backup"
-Write-Host 'Close MicroSIP and start again.'
-Write-Host "Test: $endCmd"
+if ($patched -eq 0) {
+    throw 'No MicroSIP.ini found! Check paths.'
+}
+
+# Write startup log
+"$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - deploy OK, patched $patched ini file(s)" | Out-File "$targetDir\log.txt" -Encoding utf8
+
+Write-Host ''
+Write-Host '=== DONE ===' -ForegroundColor Cyan
+Write-Host "1. Close MicroSIP completely (tray -> Exit)"
+Write-Host "2. Run TEST: $targetDir\TEST.cmd"
+Write-Host "   -> window must appear + line in log.txt"
+Write-Host "3. Start MicroSIP again"
+Write-Host ''
+Write-Host "IMPORTANT: portable MicroSIP uses ini next to exe:" -ForegroundColor Yellow
+Write-Host "  C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.ini"
