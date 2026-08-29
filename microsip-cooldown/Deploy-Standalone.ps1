@@ -1,14 +1,12 @@
 # Standalone installer — run in PowerShell as Administrator on Windows.
-# Patches ALL MicroSIP.ini locations (portable + installed).
 
 $ErrorActionPreference = 'Stop'
 
 $targetDir = 'C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown'
 $msipExe   = 'C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.exe'
-$iniPaths  = @(
-    'C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.ini',   # portable (main)
-    'C:\Users\Administrator\AppData\Roaming\MicroSIP\MicroSIP.ini'  # installed
-)
+$msipDir   = 'C:\Users\Administrator\AppData\Local\MicroSIP'
+$iniPath   = Join-Path $msipDir 'MicroSIP.ini'
+$roamingIni = 'C:\Users\Administrator\AppData\Roaming\MicroSIP\MicroSIP.ini'
 
 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 
@@ -74,7 +72,6 @@ try {
     $form.Controls.Add($label)
 
     Write-Log 'cooldown window opened'
-
     $form.Add_Shown({ $form.Activate() })
     $form.Show()
 
@@ -99,13 +96,17 @@ finally {
 '@ | Set-Content -Path (Join-Path $targetDir 'show-cooldown.ps1') -Encoding UTF8
 
 @'
-@echo off
-echo %date% %time% - TEST OK >> "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\log.txt"
-start "" powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\show-cooldown.ps1"
-'@ | Set-Content -Path (Join-Path $targetDir 'TEST.cmd') -Encoding ASCII
+$ErrorActionPreference = 'Stop'
 
-$endCmd = Join-Path $targetDir 'on-call-end.cmd'
-$outCmd = Join-Path $targetDir 'on-outgoing-call.cmd'
+$iniPath  = 'C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.ini'
+$targetDir = 'C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown'
+$endCmd   = Join-Path $targetDir 'on-call-end.cmd'
+$outCmd   = Join-Path $targetDir 'on-outgoing-call.cmd'
+$logFile  = Join-Path $targetDir 'log.txt'
+
+function Write-Log($msg) {
+    "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $msg" | Out-File -FilePath $logFile -Append -Encoding utf8
+}
 
 function Set-IniValue([string]$text, [string]$key, [string]$value) {
     $pattern = "(?m)^$key=.*$"
@@ -114,36 +115,60 @@ function Set-IniValue([string]$text, [string]$key, [string]$value) {
     return $text.TrimEnd() + "`r`n$line`r`n"
 }
 
-$patched = 0
-foreach ($iniPath in $iniPaths) {
-    if (-not (Test-Path $iniPath)) {
-        Write-Host "SKIP (not found): $iniPath" -ForegroundColor DarkYellow
-        continue
-    }
-    $backup = "$iniPath.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    Copy-Item $iniPath $backup -Force
-    $content = Get-Content $iniPath -Raw -Encoding UTF8
-    $content = Set-IniValue $content 'cmdCallEnd' $endCmd
-    $content = Set-IniValue $content 'cmdOutgoingCall' $outCmd
-    [System.IO.File]::WriteAllText($iniPath, $content, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "PATCHED: $iniPath" -ForegroundColor Green
-    Write-Host "  backup: $backup"
-    $patched++
+if (-not (Test-Path $iniPath)) {
+    Write-Log "patch-ini: ini not found"
+    exit 1
 }
 
-if ($patched -eq 0) {
-    throw 'No MicroSIP.ini found! Check paths.'
+$bytes = [System.IO.File]::ReadAllBytes($iniPath)
+if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+    $content = [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+} else {
+    $content = [System.IO.File]::ReadAllText($iniPath, [System.Text.Encoding]::UTF8)
 }
 
-# Write startup log
-"$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - deploy OK, patched $patched ini file(s)" | Out-File "$targetDir\log.txt" -Encoding utf8
+$content = Set-IniValue $content 'cmdCallEnd' $endCmd
+$content = Set-IniValue $content 'cmdOutgoingCall' $outCmd
+
+$encoding = New-Object System.Text.UnicodeEncoding $false, $true
+[System.IO.File]::WriteAllText($iniPath, $content, $encoding)
+Write-Log 'patch-ini: applied before MicroSIP start'
+'@ | Set-Content -Path (Join-Path $targetDir 'patch-ini.ps1') -Encoding UTF8
+
+@'
+@echo off
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\patch-ini.ps1"
+start "" "C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.exe" %*
+'@ | Set-Content -Path (Join-Path $targetDir 'Start-MicroSIP.cmd') -Encoding ASCII
+
+Copy-Item (Join-Path $targetDir 'Start-MicroSIP.cmd') (Join-Path $msipDir 'Start-MicroSIP.cmd') -Force
+
+@'
+@echo off
+echo %date% %time% - TEST OK >> "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\log.txt"
+start "" powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "C:\Users\Administrator\AppData\Local\MicroSIP-Cooldown\show-cooldown.ps1"
+'@ | Set-Content -Path (Join-Path $targetDir 'TEST.cmd') -Encoding ASCII
+
+# Patch ini now (UTF-16)
+& (Join-Path $targetDir 'patch-ini.ps1')
+
+# Create desktop shortcut
+$desktop = [Environment]::GetFolderPath('Desktop')
+$wsh = New-Object -ComObject WScript.Shell
+$lnk = $wsh.CreateShortcut((Join-Path $desktop 'MicroSIP (с паузой).lnk'))
+$lnk.TargetPath = Join-Path $targetDir 'Start-MicroSIP.cmd'
+$lnk.WorkingDirectory = $msipDir
+$lnk.IconLocation = "$msipExe,0"
+$lnk.Save()
+
+"$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - deploy OK" | Out-File (Join-Path $targetDir 'log.txt') -Encoding utf8
 
 Write-Host ''
-Write-Host '=== DONE ===' -ForegroundColor Cyan
-Write-Host "1. Close MicroSIP completely (tray -> Exit)"
-Write-Host "2. Run TEST: $targetDir\TEST.cmd"
-Write-Host "   -> window must appear + line in log.txt"
-Write-Host "3. Start MicroSIP again"
+Write-Host '=== DONE ===' -ForegroundColor Green
 Write-Host ''
-Write-Host "IMPORTANT: portable MicroSIP uses ini next to exe:" -ForegroundColor Yellow
-Write-Host "  C:\Users\Administrator\AppData\Local\MicroSIP\MicroSIP.ini"
+Write-Host 'MicroSIP resets ini on exit — use the LAUNCHER, not MicroSIP.exe directly:' -ForegroundColor Yellow
+Write-Host "  $targetDir\Start-MicroSIP.cmd"
+Write-Host '  or desktop shortcut: MicroSIP (с паузой)'
+Write-Host ''
+Write-Host 'Test window:  TEST.cmd'
+Write-Host 'Log file:     log.txt'
